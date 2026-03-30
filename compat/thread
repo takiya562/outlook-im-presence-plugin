@@ -1,0 +1,100 @@
+#pragma once
+// Minimal shim <thread> for MinGW win32 thread model.
+// Provides std::thread using Windows CreateThread.
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <functional>
+#include <memory>
+#include <utility>
+
+namespace std {
+
+class thread {
+public:
+    class id {
+    public:
+        id() noexcept : id_(0) {}
+        explicit id(DWORD i) : id_(i) {}
+        friend bool operator==(id a, id b) noexcept { return a.id_ == b.id_; }
+        friend bool operator!=(id a, id b) noexcept { return a.id_ != b.id_; }
+        friend bool operator<(id a, id b)  noexcept { return a.id_ < b.id_; }
+    private:
+        DWORD id_;
+    };
+
+    thread() noexcept : handle_(nullptr), id_() {}
+
+    template <typename Fn, typename... Args>
+    explicit thread(Fn&& fn, Args&&... args) {
+        auto task = std::make_unique<std::function<void()>>(
+            std::bind(std::forward<Fn>(fn), std::forward<Args>(args)...));
+        handle_ = CreateThread(nullptr, 0, &thread::thread_proc,
+                               task.get(), 0, &tid_);
+        if (handle_) {
+            task.release(); // thread_proc owns it now
+            id_ = id(tid_);
+        }
+    }
+
+    ~thread() { if (joinable()) std::terminate(); }
+
+    thread(const thread&) = delete;
+    thread& operator=(const thread&) = delete;
+    thread(thread&& o) noexcept : handle_(o.handle_), id_(o.id_), tid_(o.tid_) {
+        o.handle_ = nullptr; o.id_ = id(); o.tid_ = 0;
+    }
+    thread& operator=(thread&& o) noexcept {
+        if (joinable()) std::terminate();
+        handle_ = o.handle_; id_ = o.id_; tid_ = o.tid_;
+        o.handle_ = nullptr; o.id_ = id(); o.tid_ = 0;
+        return *this;
+    }
+
+    bool joinable() const noexcept { return handle_ != nullptr; }
+    id get_id() const noexcept { return id_; }
+
+    void join() {
+        if (joinable()) {
+            WaitForSingleObject(handle_, INFINITE);
+            CloseHandle(handle_);
+            handle_ = nullptr;
+            id_ = id();
+        }
+    }
+
+    void detach() {
+        if (joinable()) {
+            CloseHandle(handle_);
+            handle_ = nullptr;
+            id_ = id();
+        }
+    }
+
+    static unsigned hardware_concurrency() noexcept {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        return si.dwNumberOfProcessors;
+    }
+
+private:
+    static DWORD WINAPI thread_proc(LPVOID param) {
+        auto task = std::unique_ptr<std::function<void()>>(
+            static_cast<std::function<void()>*>(param));
+        (*task)();
+        return 0;
+    }
+
+    HANDLE handle_ = nullptr;
+    id     id_;
+    DWORD  tid_ = 0;
+};
+
+namespace this_thread {
+    inline thread::id get_id() noexcept { return thread::id(GetCurrentThreadId()); }
+    inline void yield() noexcept { SwitchToThread(); }
+}
+
+} // namespace std

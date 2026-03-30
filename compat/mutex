@@ -1,0 +1,96 @@
+#pragma once
+// Shim <mutex> for MinGW win32 thread model.
+// Provides std::mutex, std::lock_guard, std::unique_lock using Windows CRITICAL_SECTION.
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+namespace std {
+
+class mutex {
+public:
+    mutex() noexcept  { InitializeCriticalSection(&cs_); }
+    ~mutex() noexcept { DeleteCriticalSection(&cs_); }
+    mutex(const mutex&) = delete;
+    mutex& operator=(const mutex&) = delete;
+    void lock()     noexcept { EnterCriticalSection(&cs_); }
+    void unlock()   noexcept { LeaveCriticalSection(&cs_); }
+    bool try_lock() noexcept { return TryEnterCriticalSection(&cs_) != 0; }
+    using native_handle_type = CRITICAL_SECTION*;
+    native_handle_type native_handle() { return &cs_; }
+private:
+    CRITICAL_SECTION cs_;
+};
+
+class recursive_mutex {
+public:
+    recursive_mutex() noexcept  { InitializeCriticalSection(&cs_); }
+    ~recursive_mutex() noexcept { DeleteCriticalSection(&cs_); }
+    recursive_mutex(const recursive_mutex&) = delete;
+    recursive_mutex& operator=(const recursive_mutex&) = delete;
+    void lock()     noexcept { EnterCriticalSection(&cs_); }
+    void unlock()   noexcept { LeaveCriticalSection(&cs_); }
+    bool try_lock() noexcept { return TryEnterCriticalSection(&cs_) != 0; }
+private:
+    CRITICAL_SECTION cs_;
+};
+
+template <typename Mutex>
+class lock_guard {
+public:
+    using mutex_type = Mutex;
+    explicit lock_guard(Mutex& m) : m_(m) { m_.lock(); }
+    ~lock_guard() { m_.unlock(); }
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+private:
+    Mutex& m_;
+};
+
+template <typename Mutex>
+class unique_lock {
+public:
+    using mutex_type = Mutex;
+    unique_lock() noexcept : m_(nullptr), owns_(false) {}
+    explicit unique_lock(Mutex& m) : m_(&m), owns_(true) { m_->lock(); }
+    ~unique_lock() { if (owns_ && m_) m_->unlock(); }
+    unique_lock(const unique_lock&) = delete;
+    unique_lock& operator=(const unique_lock&) = delete;
+    unique_lock(unique_lock&& o) noexcept : m_(o.m_), owns_(o.owns_) { o.m_ = nullptr; o.owns_ = false; }
+    unique_lock& operator=(unique_lock&& o) noexcept {
+        if (owns_ && m_) m_->unlock();
+        m_ = o.m_; owns_ = o.owns_;
+        o.m_ = nullptr; o.owns_ = false;
+        return *this;
+    }
+    void lock()   { m_->lock(); owns_ = true; }
+    void unlock() { m_->unlock(); owns_ = false; }
+    bool owns_lock() const noexcept { return owns_; }
+    Mutex* mutex() const noexcept { return m_; }
+    Mutex* release() noexcept { Mutex* p = m_; m_ = nullptr; owns_ = false; return p; }
+private:
+    Mutex* m_;
+    bool   owns_;
+};
+
+struct once_flag {
+    INIT_ONCE flag_ = INIT_ONCE_STATIC_INIT;
+};
+
+template <typename Callable, typename... Args>
+void call_once(once_flag& flag, Callable&& f, Args&&... args) {
+    struct Context {
+        Callable* f;
+    };
+    Context ctx{&f};
+    InitOnceExecuteOnce(&flag.flag_,
+        [](PINIT_ONCE, PVOID param, PVOID*) -> BOOL {
+            auto* c = static_cast<Context*>(param);
+            (*c->f)();
+            return TRUE;
+        }, &ctx, nullptr);
+}
+
+} // namespace std

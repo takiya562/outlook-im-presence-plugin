@@ -1,0 +1,40 @@
+#pragma once
+// Shim <condition_variable> for MinGW win32 thread model.
+// Provides std::condition_variable using Windows CONDITION_VARIABLE (Vista+).
+
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+
+#include "mutex"   // our shim mutex
+
+namespace std {
+
+enum class cv_status { no_timeout, timeout };
+
+class condition_variable {
+public:
+    condition_variable() noexcept { InitializeConditionVariable(&cv_); }
+    ~condition_variable() = default;
+    condition_variable(const condition_variable&) = delete;
+    condition_variable& operator=(const condition_variable&) = delete;
+
+    void notify_one() noexcept { WakeConditionVariable(&cv_); }
+    void notify_all() noexcept { WakeAllConditionVariable(&cv_); }
+
+    void wait(unique_lock<mutex>& lock) {
+        SleepConditionVariableCS(&cv_, lock.mutex()->native_handle(), INFINITE);
+    }
+
+    template <typename Predicate>
+    void wait(unique_lock<mutex>& lock, Predicate pred) {
+        while (!pred()) {
+            wait(lock);
+        }
+    }
+
+private:
+    CONDITION_VARIABLE cv_;
+};
+
+} // namespace std
